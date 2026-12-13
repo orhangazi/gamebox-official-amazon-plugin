@@ -1,0 +1,48 @@
+    def execute(self):
+        path = os.path.join(self.path, self.data.path.replace(chr(92), os.sep))
+        size = self.data.size
+        def valid(candidate):
+            return (os.path.isfile(candidate) and os.path.getsize(candidate) == size
+                    and self.data.hash.value == calculate_checksum(
+                        get_hashing_function(self.data.hash.algorithm), candidate))
+
+        if valid(path):
+            self.progress.update_downloaded_size(size)
+            return
+        part = path + ".patch"
+        if valid(part):
+            os.replace(part, path)
+            self.progress.update_downloaded_size(size)
+            return
+        offset = os.path.getsize(part) if os.path.isfile(part) else 0
+        if offset >= size:
+            offset = 0
+        for attempt in range(2):
+            headers = {"Accept-Encoding": "identity"}
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+            with self.session.get(self.download_url, stream=True, headers=headers, timeout=90) as response:
+                if offset and response.status_code == 416:
+                    offset = 0
+                    continue
+                response.raise_for_status()
+                if response.status_code == 200:
+                    offset = 0
+                elif response.status_code != 206 or response.headers.get("Content-Range") != f"bytes {offset}-{size-1}/{size}":
+                    raise IOError("Invalid Amazon file range")
+                self.progress.update_downloaded_size(offset)
+                with open(part, "ab" if offset else "wb") as stream:
+                    for data in response.iter_content(chunk_size=256*1024):
+                        if stream.tell() + len(data) > size:
+                            raise IOError("Invalid Amazon file length")
+                        stream.write(data)
+                        self.progress.update_download_speed(len(data))
+                        self.progress.update_bytes_written(len(data))
+            if valid(part):
+                os.replace(part, path)
+                return
+            if not offset or os.path.getsize(part) != size:
+                break
+            self.progress.update_downloaded_size(-size)
+            offset = 0
+        raise IOError("Amazon file verification failed")
